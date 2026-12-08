@@ -49,30 +49,37 @@ Before starting one, check `~/.keepalive/watcher.lock`. If it exists and was upd
 watcher picks it up.
 
 Otherwise, start a background executor subagent at low effort. Tell it the hard deadline (an
-absolute time), that it only reads and never modifies anything, and to repeat this loop **at
-most 3 times**:
+absolute time and its epoch seconds), that it only reads and never modifies anything, and to
+repeat this loop **at most 3 times**:
 
 1. Run one foreground Shell command with `block_until_ms` set to `760000` (the per-call limit is
    13 minutes). The command refreshes the lock, polls every 5 seconds, and returns early once
-   nothing is running:
+   nothing is running or the deadline passes (`D` is the deadline in epoch seconds):
    ```bash
    alive() { for f in ~/.keepalive/jobs/*; do [ -e "$f" ] || continue; read pid dir < "$f"
      if [ -f "$dir/DONE" ] || ! kill -0 "$pid" 2>/dev/null; then mv "$f" ~/.keepalive/ended/; else echo 1; fi
    done; }
-   for i in $(seq 1 144); do touch ~/.keepalive/watcher.lock; [ -z "$(alive)" ] && break; sleep 5; done
+   D=<deadline epoch>
+   for i in $(seq 1 144); do touch ~/.keepalive/watcher.lock; [ -z "$(alive)" ] && break; [ "$(date +%s)" -ge "$D" ] && break; sleep 5; done
    date; ls ~/.keepalive/jobs ~/.keepalive/ended
    ```
+   If the call fails to start or comes back aborted instead of with this output (for example
+   `failed to spawn: Aborted`), run the same command again once, at once; the retry counts as
+   the same wait. If the retry also fails, stop waiting and reply `RELAY` (step 3) so a fresh
+   leg takes over. Note the time of every aborted call for the reply.
 2. If jobs are still running, the deadline hasn't passed, and fewer than 3 waits are done,
    start the next wait right away. Don't pause between waits or write commentary, since every
    token costs quota.
 3. After 3 waits, exit **without** deleting the lock and reply with one line: `RELAY` plus the
-   registry files still running.
+   registry files still running, plus the time of any aborted call.
 4. When no jobs are left or the deadline passes, delete `~/.keepalive/watcher.lock` and report on
    each job: whether it finished (`DONE`), disappeared, or was still running at the deadline,
-   plus its end time and the last few lines of its `run.log`.
+   plus its end time and the last few lines of its `run.log`, and the time of any aborted call.
 
-**Relay in the main session:** when a leg replies `RELAY`, start the next leg at once with the
-same prompt and deadline. The work is finished only when a leg sends the final report.
+**Relay in the main session:** when a leg replies `RELAY`, start the next leg at once as a new
+subagent with the same prompt and deadline, never by resuming the previous one (a resumed
+watcher carries its whole history into every call and costs more). Make no other tool calls or
+messages in between. The work is finished only when a leg sends the final report.
 
 ## 4. Report progress separately
 For progress updates, use a separate hourly routine. The watcher stays silent until it exits.
